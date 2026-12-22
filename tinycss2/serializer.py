@@ -102,15 +102,52 @@ def serialize_url(value):
 
 
 # https://drafts.csswg.org/css-syntax/#serialization-tables
-def _serialize_to(nodes, write):
+def _serialize_to(nodes, write, _single_node=False):
     """Serialize an iterable of nodes to CSS syntax.
 
     White chunks as a string by calling the provided :obj:`write` callback.
 
+    The tokenizer builds nested blocks iteratively, so a stylesheet can
+    nest far deeper than the Python recursion limit. Walk the tree with
+    an explicit stack instead of recursing through
+    ``Node._serialize_to`` so that serializing such a tree does not
+    raise ``RecursionError``. Stack items are either a frame
+    ``[iterator, previous_type]`` for a list of nodes, a
+    ``('write', string)`` action, or a ``('function', node)`` action
+    that writes the closing parenthesis of a function block.
+
     """
     bad_pairs = BAD_PAIRS
-    previous_type = None
-    for node in nodes:
+    # Node.serialize() passes a single node: a lone declaration gets no
+    # trailing semicolon there, unlike in a list of declarations.
+    single_node = _single_node
+    stack = [[iter(nodes), None]]
+    while stack:
+        item = stack[-1]
+        if type(item) is tuple:
+            stack.pop()
+            kind, value = item
+            if kind == 'write':
+                write(value)
+            else:
+                # FunctionBlock: no closing parenthesis when the last
+                # argument, at any nesting depth, is an unterminated
+                # string. This mirrors FunctionBlock._serialize_to.
+                function = value
+                while function.type == 'function' and function.arguments:
+                    last = function.arguments[-1]
+                    if last.type == 'error' and last.kind == 'eof-in-string':
+                        break
+                    function = last
+                else:
+                    write(')')
+            continue
+        try:
+            node = next(item[0])
+        except StopIteration:
+            stack.pop()
+            continue
+        previous_type = item[1]
         serialization_type = (node.type if node.type != 'literal'
                               else node.value)
         if (previous_type, serialization_type) in bad_pairs:
@@ -119,10 +156,51 @@ def _serialize_to(nodes, write):
                 serialization_type == 'whitespace' and
                 node.value.startswith('\n')):
             write('\n')
-        node._serialize_to(write)
-        if serialization_type == 'declaration':
-            write(';')
-        previous_type = serialization_type
+        item[1] = serialization_type
+        if serialization_type == 'declaration' and not single_node:
+            stack.append(('write', ';'))
+        single_node = False
+        node_type = node.type
+        if node_type == '() block':
+            write('(')
+            stack.append(('write', ')'))
+            stack.append([iter(node.content), None])
+        elif node_type == '[] block':
+            write('[')
+            stack.append(('write', ']'))
+            stack.append([iter(node.content), None])
+        elif node_type == '{} block':
+            write('{')
+            stack.append(('write', '}'))
+            stack.append([iter(node.content), None])
+        elif node_type == 'function':
+            write(serialize_identifier(node.name))
+            write('(')
+            stack.append(('function', node))
+            stack.append([iter(node.arguments), None])
+        elif node_type == 'declaration':
+            write(serialize_identifier(node.name))
+            write(':')
+            if node.important:
+                stack.append(('write', '!important'))
+            stack.append([iter(node.value), None])
+        elif node_type == 'qualified-rule':
+            stack.append(('write', '}'))
+            stack.append([iter(node.content), None])
+            stack.append(('write', '{'))
+            stack.append([iter(node.prelude), None])
+        elif node_type == 'at-rule':
+            write('@')
+            write(serialize_identifier(node.at_keyword))
+            if node.content is None:
+                stack.append(('write', ';'))
+            else:
+                stack.append(('write', '}'))
+                stack.append([iter(node.content), None])
+                stack.append(('write', '{'))
+            stack.append([iter(node.prelude), None])
+        else:
+            node._serialize_to(write)
 
 
 BAD_PAIRS = set(

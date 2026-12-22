@@ -60,7 +60,7 @@ class Node:
     def serialize(self):
         """Serialize this node to CSS syntax and return a Unicode string."""
         chunks = []
-        self._serialize_to(chunks.append)
+        _serialize_to([self], chunks.append, _single_node=True)
         return ''.join(chunks)
 
     def _serialize_to(self, write):

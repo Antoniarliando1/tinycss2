@@ -672,6 +672,18 @@ def test_serialize_declarations():
     assert serialize(rules) == source
 
 
+def test_serialize_deeply_nested():
+    depth = 5000
+    for source in (
+            'a{x:' + 'f(' * depth + '1' + ')' * depth + '}',
+            'a{x:' + '(' * depth + '1' + ')' * depth + '}',
+            'a{x:' + '[' * depth + '1' + ']' * depth + '}',
+            'a{' * depth + '}' * depth):
+        assert serialize(parse_stylesheet(source)) == source
+    node, = parse_component_value_list('f(' * depth + '1' + ')' * depth)
+    assert node.serialize() == 'f(' * depth + '1' + ')' * depth
+
+
 def test_serialize_rules_with_functions():
     source = '''
         foo#bar.baz {
